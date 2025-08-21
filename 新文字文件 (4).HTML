@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>簡體→繁體圖片生成工具</title>
+<style>
+  body { font-family: -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Noto Sans TC","PingFang TC",Helvetica,Arial,sans-serif; margin:20px; }
+  h1 { font-size: 1.5rem; }
+  .controls { margin-bottom: 12px; }
+  input[type=file] { margin-bottom: 8px; }
+  canvas { border:1px solid #ccc; margin-top:10px; max-width:100%; }
+  .slider { width:200px; }
+  button { margin-right: 6px; margin-top:6px; padding:6px 12px; }
+  .small { font-size:12px; color:#555; }
+</style>
+</head>
+<body>
+<h1>簡體→繁體圖片生成工具</h1>
+<div class="controls">
+  <input type="file" id="fileInput" accept="image/*">
+  <div>
+    <label>亮度: <span id="brightVal">0</span></label>
+    <input type="range" id="brightness" class="slider" min="-100" max="100" value="0">
+    <label>對比度: <span id="contrastVal">0</span></label>
+    <input type="range" id="contrast" class="slider" min="-100" max="100" value="0">
+  </div>
+  <button id="startBtn">開始 OCR → 轉繁體</button>
+  <button id="downloadBtn">下載生成圖片</button>
+  <div class="small">流程：上傳圖片 → 調整亮度/對比 → 點開始 → 自動生成繁體圖片 → 下載</div>
+</div>
+<canvas id="canvas"></canvas>
+<div id="status" class="small"></div>
+
+<script src="https://unpkg.com/tesseract.js@v5.0.1/dist/tesseract.min.js"></script>
+<script src="https://unpkg.com/opencc-js@1.0.5/dist/umd/full.js"></script>
+<script>
+let canvas = document.getElementById('canvas');
+let ctx = canvas.getContext('2d');
+let img = new Image();
+let opencc = null;
+let origImageData = null;
+
+OpenCC.Converter({from:'cn',to:'tw'}).then(conv => { opencc = conv; console.log('OpenCC ready'); });
+
+const fileInput = document.getElementById('fileInput');
+const brightnessSlider = document.getElementById('brightness');
+const contrastSlider = document.getElementById('contrast');
+const brightVal = document.getElementById('brightVal');
+const contrastVal = document.getElementById('contrastVal');
+const startBtn = document.getElementById('startBtn');
+const downloadBtn = document.getElementById('downloadBtn');
+const status = document.getElementById('status');
+
+fileInput.addEventListener('change', e=>{
+  const file = e.target.files[0];
+  if(file){
+    const reader = new FileReader();
+    reader.onload = function(ev){
+      img.onload = function(){
+        canvas.width = img.width;
+        canvas.height = img.height;
+        ctx.drawImage(img,0,0);
+        origImageData = ctx.getImageData(0,0,canvas.width,canvas.height);
+      }
+      img.src = ev.target.result;
+    }
+    reader.readAsDataURL(file);
+  }
+});
+
+function applyFilter(){
+  if(!origImageData) return;
+  let imageData = new ImageData(new Uint8ClampedArray(origImageData.data), origImageData.width, origImageData.height);
+  let data = imageData.data;
+  let b = parseInt(brightnessSlider.value);
+  let c = parseInt(contrastSlider.value)/100;
+  for(let i=0;i<data.length;i+=4){
+    for(let j=0;j<3;j++){
+      let val = data[i+j];
+      val = ((val-128)*(1+c))+128+b;
+      data[i+j] = Math.max(0,Math.min(255,val));
+    }
+  }
+  ctx.putImageData(imageData,0,0);
+}
+
+brightnessSlider.addEventListener('input',()=>{ brightVal.textContent=brightnessSlider.value; applyFilter(); });
+contrastSlider.addEventListener('input',()=>{ contrastVal.textContent=contrastSlider.value; applyFilter(); });
+
+startBtn.addEventListener('click', async()=>{
+  if(!opencc){ alert('OpenCC 尚未就緒'); return; }
+  if(!img.src){ alert('請先上傳圖片'); return; }
+  status.textContent='開始辨識文字...';
+  const worker = await Tesseract.createWorker({logger:m=>console.log(m)});
+  await worker.load();
+  await worker.loadLanguage('chi_sim');
+  await worker.initialize('chi_sim');
+  const { data } = await worker.recognize(canvas);
+  await worker.terminate();
+  let textItems = data.words || [];
+  status.textContent='辨識完成，開始生成繁體文字圖片';
+
+  // 抹掉原文字並重寫繁體字
+  ctx.drawImage(img,0,0);
+  applyFilter();
+  ctx.fillStyle = 'white';
+  ctx.textBaseline = 'top';
+  textItems.forEach(w=>{
+    let trad = w.text ? opencc(w.text) : '';
+    ctx.clearRect(w.bbox.x0,w.bbox.y0,w.bbox.x1-w.bbox.x0,w.bbox.y1-w.bbox.y0);
+    ctx.fillStyle='black';
+    ctx.font=`${w.bbox.y1-w.bbox.y0}px sans-serif`;
+    ctx.fillText(trad,w.bbox.x0,w.bbox.y0);
+  });
+  status.textContent='生成完成，可下載圖片';
+});
+
+downloadBtn.addEventListener('click',()=>{
+  const link = document.createElement('a');
+  link.download='繁體圖片.jpg';
+  link.href=canvas.toDataURL('image/jpeg');
+  link.click();
+});
+</script>
+</body>
+</html>
